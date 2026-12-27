@@ -1,6 +1,12 @@
 name: Encrypted PostgreSQL backup
 on:
   workflow_dispatch:
+    inputs:
+      verify_client:
+        description: Install and verify official PostgreSQL client only
+        required: false
+        default: false
+        type: boolean
   schedule:
     - cron: '17 13 * * *'
 permissions:
@@ -25,7 +31,7 @@ jobs:
       - name: Test generic backup policy
         run: npm test
       - name: Verify PostgreSQL client
-        if: vars.BACKUP_ENABLED == 'true'
+        if: vars.BACKUP_ENABLED == 'true' || inputs.verify_client
         shell: bash
         run: |
           set -euo pipefail

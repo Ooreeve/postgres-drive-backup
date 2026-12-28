@@ -45,7 +45,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends postgresql-client-18
           /usr/lib/postgresql/18/bin/pg_dump --version
       - name: Create and verify private encrypted backup
+        id: private_backup
         if: vars.BACKUP_ENABLED == 'true'
         env:
           BACKUP_CONFIG_JSON: ${{ secrets.BACKUP_CONFIG_JSON }}
         run: node backup.cjs
+      - name: Notify independent backup monitor
+        if: always() && vars.BACKUP_ENABLED == 'true'
+        env:
+          BACKUP_ENABLED: ${{ vars.BACKUP_ENABLED }}
+          BACKUP_JOB_STATUS: ${{ job.status }}
+          BACKUP_STEP_OUTCOME: ${{ steps.private_backup.outcome }}
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: node monitor.cjs

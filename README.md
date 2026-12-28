@@ -29,6 +29,12 @@ The single secret has fields `pg` (`host`, numeric `port`, `database`, `user`, `
 
 This project does not deploy or change a production website.
 
+## Independent freshness monitoring
+
+The enabled workflow expects a separate `HEALTHCHECKS_PING_URL` Actions secret containing a Healthchecks.io UUID ping URL. Treat it as a credential: never commit it, put it in command arguments or publish it in logs. The monitor sends empty HTTPS POST requests only, rejects redirects, and never receives database data, backup configuration, keys or Google credentials. The monitoring secret is provided only to its own final step.
+
+A success heartbeat requires the actual encrypted-backup step to succeed. Disabled or skipped backups and client-only tests do not produce a success signal. An enabled failed job sends a failure signal when the final step can run. An independent cron deadline must also be configured to catch jobs which never start, time out or cannot send a failure signal. Configure the expected daily UTC schedule and a suitable grace interval in the monitoring service; a reasonable initial grace is 30 minutes. Verify actual notification delivery and missed-run detection before relying on it. An outage of the monitor or email service can still delay an alert.
+
 ## Dated references and verification status
 
 Checked 2026-12-27: [GitHub Actions pricing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [scheduled-workflow restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), [Ubuntu image tools](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md), [official signed PostgreSQL Ubuntu packages](https://www.postgresql.org/download/linux/ubuntu/), [Drive per-file scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), and [Google refresh-token expiration](https://developers.google.com/identity/protocols/oauth2#expiration). Provider policies can change. Synthetic tests and local PostgreSQL privilege regressions do not prove a successful hosted runner, real OAuth consent, continuing schedule delivery or a one-day recovery point.

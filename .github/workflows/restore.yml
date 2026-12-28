@@ -45,6 +45,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-client-18
           /usr/lib/postgresql/18/bin/pg_restore --version
+      - name: Extract pinned official PostgreSQL and ICU recovery runtime
+        run: bash prepare-runtime.sh
+      - name: Verify matching runtime without private data or credentials
+        run: node probe-runtime.cjs
       - name: Verify actual private backup on independent temporary server
         id: independent_restore
         env:

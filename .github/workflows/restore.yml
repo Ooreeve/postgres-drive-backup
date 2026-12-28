@@ -1,0 +1,54 @@
+name: Independent encrypted backup restore
+on:
+  workflow_dispatch:
+    inputs:
+      source_backup_run_id:
+        description: Successful backup workflow run ID
+        required: true
+        type: string
+      source_backup_reviewed_sha:
+        description: Reviewed full source backup commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: private-pg-backup
+  cancel-in-progress: false
+jobs:
+  restore:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Read generic public code at triggering commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Test generic backup and restore policy
+        run: npm test
+      - name: Install official isolated PostgreSQL server and client
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg /etc/postgresql-common
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf >/dev/null
+          sudo curl --fail --show-error --location --output /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          fingerprint=$(gpg --batch --with-colons --show-keys /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc | awk -F: '$1 == "fpr" { print $10; exit }')
+          test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-client-18
+          /usr/lib/postgresql/18/bin/pg_restore --version
+      - name: Verify actual private backup on independent temporary server
+        id: independent_restore
+        env:
+          BACKUP_CONFIG_JSON: ${{ secrets.BACKUP_CONFIG_JSON }}
+          SOURCE_BACKUP_RUN_ID: ${{ inputs.source_backup_run_id }}
+          SOURCE_BACKUP_REVIEWED_SHA: ${{ inputs.source_backup_reviewed_sha }}
+        run: node restore.cjs

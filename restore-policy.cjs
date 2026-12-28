@@ -7,4 +7,17 @@ async function hashRows(stream,{maxLine=16*1024*1024,maxRows=1000000,maxBytes=51
 function localEnvironment(directory,socket){return {PATH:process.env.PATH,HOME:directory,LANG:'C.UTF-8',PGHOST:socket,PGPORT:'5432',PGUSER:'restore_owner',PGDATABASE:'restored',PGCONNECT_TIMEOUT:'10',PGAPPNAME:'private_cloud_restore',PGTZ:'UTC',PGOPTIONS:'-c DateStyle=ISO,YMD -c IntervalStyle=postgres -c extra_float_digits=3 -c statement_timeout=120000'};}
 function canonicalSchema(text){if(typeof text!=='string'||!text.startsWith('--\n-- PostgreSQL database dump')&&!text.startsWith('-- PostgreSQL database dump')||(text.match(/^\\restrict [A-Za-z\d]+$/gm)||[]).length!==1||(text.match(/^\\unrestrict [A-Za-z\d]+$/gm)||[]).length!==1)fail('SCHEMA_DUMP_UNVERIFIED');return text.replace(/^\\(?:un)?restrict [A-Za-z\d]+$/gm,'').replace(/^-- Dumped (?:from database|by pg_dump) version .+$/gm,'').replace(/^(-- Name: .*; Owner: ).*$/gm,'$1[omitted]');}
 function collationStatus(aText,bText){let a,b;try{a=JSON.parse(aText);b=JSON.parse(bText);}catch{fail('COLLATION_METADATA_INVALID');}if(!a?.database||!b?.database||!Array.isArray(a.custom)||!Array.isArray(b.custom))fail('COLLATION_METADATA_INVALID');const definition=d=>Object.fromEntries(Object.entries(d).filter(([k])=>!['version','actual'].includes(k)));return {database_definition_equal:JSON.stringify(definition(a.database))===JSON.stringify(definition(b.database)),database_versions_equal:a.database.version===b.database.version&&a.database.actual===b.database.actual,custom_versions_equal:JSON.stringify(a.custom)===JSON.stringify(b.custom),source_versions_current:a.database.version===a.database.actual&&a.custom.every(c=>c.collversion===c.actual),restored_versions_current:b.database.version===b.database.actual&&b.custom.every(c=>c.collversion===c.actual)};}
-module.exports={verifyRun,verifyBackupJob,selectArchive,quoteIdentifier,hashRows,localEnvironment,canonicalSchema,collationStatus};
+function canonicalCatalog(text){
+ let value;try{value=JSON.parse(text);}catch{fail('RESTORE_CATALOG_INVALID');}
+ if(!value||typeof value!=='object'||['columns','constraints','indexes','sequences','collations'].some(k=>!Array.isArray(value[k])))fail('RESTORE_CATALOG_INVALID');
+ const positions=new Map(),counts=new Map();
+ const columns=value.columns.map(column=>{
+  if(!column||typeof column.table_name!=='string'||typeof column.column_name!=='string'||!Number.isSafeInteger(column.ordinal_position)||column.ordinal_position<1||column.ordinal_position<=(positions.get(column.table_name)||0))fail('RESTORE_CATALOG_INVALID');
+  positions.set(column.table_name,column.ordinal_position);const logical=(counts.get(column.table_name)||0)+1;counts.set(column.table_name,logical);
+  return {...column,ordinal_position:logical};
+ });
+ // pg_dump recreates visible columns in the same order, without physical attnum gaps.
+ // Preserve every other catalog field and the separate full schema dump comparison.
+ return JSON.stringify({...value,columns});
+}
+module.exports={verifyRun,verifyBackupJob,selectArchive,quoteIdentifier,hashRows,localEnvironment,canonicalSchema,collationStatus,canonicalCatalog};

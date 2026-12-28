@@ -17,7 +17,7 @@ container=$(docker create --platform linux/amd64 --network none "$image")
 test "$container" != ''
 mkdir -p "$root/usr/lib/postgresql" "$root/usr/share/postgresql" "$root/vendor-libraries" "$root/libraries"
 docker cp "$container:/usr/lib/postgresql/18" "$root/usr/lib/postgresql/"
-docker cp "$container:/usr/share/postgresql/18" "$root/usr/share/postgresql/"
+docker cp "$container:/usr/share/postgresql/." "$root/usr/share/postgresql/"
 docker cp "$container:/usr/lib/x86_64-linux-gnu/." "$root/vendor-libraries/"
 for pattern in 'libicu*.so.76*' 'libxml2.so.2*' 'libldap.so.2*' 'liblber.so.2*'; do
   found=false

@@ -7,8 +7,13 @@ on:
         required: false
         default: false
         type: boolean
+      force_backup:
+        description: Create a backup even when a recent verified backup is fresh
+        required: false
+        default: false
+        type: boolean
   schedule:
-    - cron: '17 13 * * *'
+    - cron: '17 * * * *'
 permissions:
   contents: read
 concurrency:
@@ -30,8 +35,16 @@ jobs:
           git checkout --detach FETCH_HEAD
       - name: Test generic backup policy
         run: npm test
+      - name: Check verified backup freshness
+        id: freshness
+        if: vars.BACKUP_ENABLED == 'true'
+        env:
+          BACKUP_ENABLED: ${{ vars.BACKUP_ENABLED }}
+          BACKUP_FORCE: ${{ inputs.force_backup || false }}
+          BACKUP_CONFIG_JSON: ${{ secrets.BACKUP_CONFIG_JSON }}
+        run: node freshness.cjs
       - name: Verify PostgreSQL client
-        if: vars.BACKUP_ENABLED == 'true' || inputs.verify_client
+        if: steps.freshness.outputs.backup_due == 'true' || inputs.verify_client
         shell: bash
         run: |
           set -euo pipefail
@@ -46,7 +59,7 @@ jobs:
           /usr/lib/postgresql/18/bin/pg_dump --version
       - name: Create and verify private encrypted backup
         id: private_backup
-        if: vars.BACKUP_ENABLED == 'true'
+        if: vars.BACKUP_ENABLED == 'true' && steps.freshness.outputs.backup_due == 'true'
         env:
           BACKUP_CONFIG_JSON: ${{ secrets.BACKUP_CONFIG_JSON }}
         run: node backup.cjs

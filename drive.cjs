@@ -8,13 +8,14 @@ function createDrive({google,fetchImpl=fetch}){
  async function list(q){const files=[];let page;do{const params=new URLSearchParams({q,spaces:'drive',pageSize:'100',fields:'nextPageToken,files(id,name,createdTime,size,sha256Checksum,appProperties)'});if(page)params.set('pageToken',page);const r=await api('/drive/v3/files?'+params);if(!Array.isArray(r.files))fail('DRIVE_LIST_INVALID');files.push(...r.files);page=r.nextPageToken;if(files.length>1000)fail('DRIVE_LIST_TOO_LARGE');}while(page);return files;}
  async function ensureFolder(){const found=await list("appProperties has { key='purpose' and value='pg-backup-root-v1' } and mimeType='application/vnd.google-apps.folder' and trashed=false");if(found.length>1)fail('DRIVE_FOLDER_AMBIGUOUS');let id=found[0]?.id;if(!id){const r=await api('/drive/v3/files?fields=id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Private PostgreSQL encrypted backups',mimeType:'application/vnd.google-apps.folder',appProperties:{purpose:'pg-backup-root-v1'}})});id=r.id;}const folder=await metadata(id);assertPrivateFolder(folder);return folder.id;}
  async function quota(){const r=await api('/drive/v3/about?fields=storageQuota');return r.storageQuota;}
- async function uploadBackup(file,folder){
+ async function uploadBackup(file,folder,{backupBinding}={}){
+  if(backupBinding!==undefined&&!/^[a-f0-9]{64}$/.test(backupBinding))fail('BACKUP_BINDING_INVALID');
   const bytes=fs.readFileSync(file);if(bytes.length>256*1024*1024)fail('BACKUP_TOO_LARGE');
   const name='pg-backup-'+new Date().toISOString().replaceAll(':','-')+'.dump.aes256gcm';const meta={name,parents:[folder],appProperties:{purpose:'encrypted-pg-backup-v1',verification:'pending'}};
   const boundary='pgbackup'+crypto.randomBytes(16).toString('hex');const body=Buffer.concat([Buffer.from('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(meta)+'\r\n--'+boundary+'\r\nContent-Type: application/octet-stream\r\n\r\n'),bytes,Buffer.from('\r\n--'+boundary+'--\r\n')]);
   const r=await api('/upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers:{'content-type':'multipart/related; boundary='+boundary},body});
   const expected={folder,size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex')};assertUpload(await metadata(r.id),expected);
-  const marker={purpose:'encrypted-pg-backup-v1',verification:'verified',verifiedSha256:expected.sha256,verifiedSize:String(expected.size)};
+  const marker={purpose:'encrypted-pg-backup-v1',verification:'verified',verifiedSha256:expected.sha256,verifiedSize:String(expected.size),...(backupBinding?{backupBinding}:{})};
   await api('/drive/v3/files/'+encodeURIComponent(r.id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties:marker})});
   const actual=await metadata(r.id);assertUpload(actual,expected);if(Object.keys(marker).some(key=>actual.appProperties?.[key]!==marker[key]))fail('DRIVE_MARKER_UNVERIFIED');return actual;
  }
@@ -25,6 +26,13 @@ function createDrive({google,fetchImpl=fetch}){
   function verify(f){assertUpload(f,expected);const selected=selectArchive([f],run);if(selected.id!==candidate.id||selected.name!==candidate.name||selected.createdTime!==candidate.createdTime)fail('BACKUP_METADATA_CHANGED');}
   verify(await metadata(candidate.id));let response;try{response=await fetchImpl('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(candidate.id)+'?alt=media',{method:'GET',headers:{Authorization:'Bearer '+await token()},redirect:'error',signal:AbortSignal.timeout(120000)});}catch{fail('DRIVE_DOWNLOAD_FAILED');}if(!response.ok||!response.body)fail('DRIVE_DOWNLOAD_FAILED');let size=0;const hash=crypto.createHash('sha256');const fd=fs.openSync(destination,'wx',0o600);try{for await(const chunk of response.body){size+=chunk.length;if(size>expected.size)fail('BACKUP_SIZE_REJECTED');hash.update(chunk);fs.writeSync(fd,chunk);}}finally{fs.closeSync(fd);}if(size!==expected.size||hash.digest('hex')!==expected.sha256)fail('BACKUP_DIGEST_REJECTED');verify(await metadata(candidate.id));assertPrivateFolder(await metadata(folder.id));return {ok:true};
  }
- return {ensureFolder,quota,uploadBackup,retainSeven,downloadVerified};
+ async function latestVerifiedBackup(binding,now=Date.now()){
+  const {selectFreshBackup}=require('./freshness.cjs');const roots=await list("appProperties has { key='purpose' and value='pg-backup-root-v1' } and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  if(!roots.length)return null;if(roots.length!==1||!/^[\w-]{1,200}$/.test(roots[0].id||''))fail('DRIVE_FOLDER_AMBIGUOUS');
+  const folder=await metadata(roots[0].id);assertPrivateFolder(folder);const candidate=selectFreshBackup(await list("'"+folder.id+"' in parents and trashed=false"),binding,now);if(!candidate)return null;
+  const actual=await metadata(candidate.id);assertUpload(actual,{folder:folder.id,size:Number(candidate.size),sha256:candidate.sha256Checksum});
+  if(actual.name!==candidate.name||actual.createdTime!==candidate.createdTime||selectFreshBackup([actual],binding,now)?.id!==candidate.id)fail('FRESHNESS_METADATA_CHANGED');assertPrivateFolder(await metadata(folder.id));return actual;
+ }
+ return {ensureFolder,quota,uploadBackup,retainSeven,downloadVerified,latestVerifiedBackup};
 }
 module.exports={createDrive};
